@@ -345,6 +345,26 @@ namespace ModSettingsTool.UI
             catch { }
         }
 
+        // Put a pane's bottom hint into the current language. The panes outlive a language change, so nothing
+        // else rewrites this label. It goes up through the parents (Content, Viewport, pane root) instead of
+        // using GetComponentInParent, which skips inactive objects: the Mods tab is inactive while the player
+        // changes the language on another settings tab.
+        internal static void RefreshScrollHintText(Transform? content)
+        {
+            try
+            {
+                if (content == null) return;
+                Transform? viewport = content.parent;
+                Transform? paneRoot = viewport != null ? viewport.parent : null;
+                Transform? hint = paneRoot != null ? paneRoot.Find(ScrollHintName) : null;
+                if (hint == null) return;
+                TextMeshProUGUI? tmp = hint.GetComponent<TextMeshProUGUI>();
+                if (tmp == null) tmp = hint.GetComponentInChildren<TextMeshProUGUI>(true);
+                if (tmp != null) tmp.text = I18n.T("ui.scrollHint");
+            }
+            catch { }
+        }
+
         // Show the hint only while the content overflows the viewport AND we are not scrolled to the bottom,
         // matching the main-menu list. Reads cached rects + the scroll position; no per-frame work.
         private static void UpdateScrollHint(ScrollRect scroll, GameObject hint)

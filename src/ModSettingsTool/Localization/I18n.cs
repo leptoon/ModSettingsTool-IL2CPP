@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Text.Json;
@@ -73,35 +74,56 @@ namespace ModSettingsTool.Localization
         private static string _currentLocale = English;
         private static string _startupLocale = English;
         private static ConfigEntry<string>? _lastLocaleEntry;
+        private static Stopwatch? _waitingForLocale;
 
         internal static string CurrentLocale => _currentLocale;
         internal static string StartupLocale => _startupLocale;
 
         internal static void Initialize(ConfigFile config)
         {
+            _waitingForLocale = Stopwatch.StartNew();
             LoadCatalog();
 
-            string? selected = TryUnitySelectedLocale();
-            string? persisted = ModSettingsTool.ModConfigDefinitions.ReadConfigString(config, ModSettingsTool.ModConfigDefinitions.LocalizationSection, ModSettingsTool.ModConfigDefinitions.LastDetectedLocaleKey)
-                                ?? ModSettingsTool.ModConfigDefinitions.ReadConfigString(config, ModSettingsTool.ModConfigDefinitions.LegacyLocalizationSection, ModSettingsTool.ModConfigDefinitions.LegacyLastDetectedLocaleKey);
-            string? system = TrySystemLanguage();
+            // Even a disabled plugin binds its config here. Unity's selected locale can wait
+            // for work that only starts after plugin loading finishes.
+            string source = "cache";
+            string? raw = ModConfigDefinitions.ReadConfigString(config,
+                ModConfigDefinitions.LocalizationSection, ModConfigDefinitions.LastDetectedLocaleKey);
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                source = "legacy key";
+                raw = ModConfigDefinitions.ReadConfigString(config,
+                    ModConfigDefinitions.LegacyLocalizationSection, ModConfigDefinitions.LegacyLastDetectedLocaleKey);
+            }
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                source = "system";
+                raw = TrySystemLanguage();
+            }
 
-            _currentLocale = ResolveLocale(selected ?? persisted ?? system);
-            _startupLocale = _currentLocale;
+            string? supported = ResolveLocale(raw);
+            _startupLocale = _currentLocale = supported ?? English;
+            if (supported == null) source = $"English fallback ({source})";
+            Plugin.Logger.LogInfo($"[Locale] Startup language {_startupLocale} from {source}.");
         }
 
         internal static void AttachLastDetectedLocale(ConfigEntry<string> entry)
         {
             _lastLocaleEntry = entry;
-            PersistLocale(_currentLocale);
         }
 
         internal static bool RefreshRuntimeLocale()
         {
-            string? selected = TryUnitySelectedLocale();
+            string? selected = TryReadyLocaleCode();
             if (string.IsNullOrWhiteSpace(selected)) return false;
 
-            string resolved = ResolveLocale(selected);
+            string? resolved = ResolveLocale(selected);
+            if (_waitingForLocale != null)
+            {
+                Plugin.Logger.LogInfo($"[Locale] First ready game language {selected} ({resolved ?? "unsupported"}) after {_waitingForLocale.ElapsedMilliseconds} ms.");
+                _waitingForLocale = null;
+            }
+            if (resolved == null) return false;
             bool changed = !string.Equals(resolved, _currentLocale, StringComparison.OrdinalIgnoreCase);
             if (changed)
                 _currentLocale = resolved;
@@ -131,9 +153,9 @@ namespace ModSettingsTool.Localization
             return text;
         }
 
-        internal static string ResolveLocale(string? raw)
+        private static string? ResolveLocale(string? raw)
         {
-            if (string.IsNullOrWhiteSpace(raw)) return English;
+            if (string.IsNullOrWhiteSpace(raw)) return null;
 
             string normalized = raw.Trim().Replace('_', '-');
             normalized = normalized.Replace(" ", "").ToLowerInvariant();
@@ -149,7 +171,7 @@ namespace ModSettingsTool.Localization
                 if (IsSupported(neutral)) return Canonical(neutral);
             }
 
-            return English;
+            return null;
         }
 
         private static void LoadCatalog()
@@ -214,37 +236,27 @@ namespace ModSettingsTool.Localization
             catch { return null; }
         }
 
-        private static string? TryUnitySelectedLocale()
+        private static string? TryReadyLocaleCode()
         {
             try
             {
+                // The wrappers expose these two backing fields as properties. The public
+                // locale accessors can create an instance, start loading or wait for it.
                 Type? settingsType = Type.GetType("UnityEngine.Localization.Settings.LocalizationSettings, Unity.Localization");
-                if (settingsType == null) return null;
-                PropertyInfo? selectedProp = settingsType.GetProperty("SelectedLocale", BindingFlags.Public | BindingFlags.Static);
-                object? locale = selectedProp?.GetValue(null);
-                if (locale == null) return null;
+                object? settings = settingsType?.GetProperty("s_Instance", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
+                if (settings == null) return null;
 
-                string? code = ReadLocaleCode(locale);
-                if (!string.IsNullOrWhiteSpace(code)) return code;
+                object? op = settingsType?.GetProperty("m_SelectedLocaleAsync")?.GetValue(settings);
+                if (op == null) return null;
+                // Invalid handles can report IsDone. Check the same handle all the way to Result.
+                Type type = op.GetType();
+                if (type.GetMethod("IsValid", Type.EmptyTypes)?.Invoke(op, null) is not true ||
+                    type.GetProperty("IsDone")?.GetValue(op) is not true ||
+                    type.GetProperty("Status")?.GetValue(op)?.ToString() != "Succeeded") return null;
 
-                PropertyInfo? nameProp = locale.GetType().GetProperty("LocaleName");
-                return nameProp?.GetValue(locale)?.ToString();
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        private static string? ReadLocaleCode(object locale)
-        {
-            try
-            {
-                object? identifier = locale.GetType().GetProperty("Identifier")?.GetValue(locale);
-                if (identifier == null) return null;
-                string? code = identifier.GetType().GetProperty("Code")?.GetValue(identifier)?.ToString();
-                if (!string.IsNullOrWhiteSpace(code)) return code;
-                return identifier.ToString();
+                object? locale = type.GetProperty("Result")?.GetValue(op);
+                object? identifier = locale?.GetType().GetProperty("Identifier")?.GetValue(locale);
+                return identifier?.GetType().GetProperty("Code")?.GetValue(identifier) as string;
             }
             catch
             {

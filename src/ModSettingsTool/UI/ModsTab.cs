@@ -8,6 +8,7 @@ using ModSettingsTool.Mods;
 using ModSettingsTool.Patches;
 using TMPro;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.Localization.Components;
 using UnityEngine.UI;
 
@@ -33,7 +34,7 @@ namespace ModSettingsTool.UI
         // Build state (reset on Invalidate / rebuild). The templates are cloned per control; the right pane
         // is rebuilt per selection.
         private static TextMeshProUGUI? _labelTemplate;
-        private static GameObject? _refToggle, _refSlider, _refDropdown, _refInput;
+        private static GameObject? _refToggle, _refSlider, _refDropdown;
         private static Transform? _rightContent;
         private static Transform? _leftContent;      // the mod-list pane content (for our custom wheel scrolling)
         private static Transform? _controlParent;   // where a setting's control(s) parent (its setting block); falls back to _rightContent
@@ -179,6 +180,8 @@ namespace ModSettingsTool.UI
                     _leftTitleLabel.text = I18n.T("ui.installedModsCount", ("count", ModRegistry.Cache.Count.ToString()));
                 if (_searchLabel != null)
                     _searchLabel.text = I18n.T("ui.search");
+                UiBuild.RefreshScrollHintText(_leftContent);
+                UiBuild.RefreshScrollHintText(_rightContent);
 
                 if (_selected != null) RebuildCurrentPage();
                 else ShowRightMessage(I18n.T("ui.selectModPrompt"));
@@ -489,7 +492,7 @@ namespace ModSettingsTool.UI
                 // Pick clone templates from a tab's CONTENT ROWS (direct children), not by name and not via
                 // a blind GetComponentInChildren, the latter finds a dropdown's hidden item-template Toggle.
                 WindowTab? source = null;
-                GameObject? refToggle = null, refSlider = null, refDropdown = null, refInput = null;
+                GameObject? refToggle = null, refSlider = null, refDropdown = null;
                 if (tabArr != null)
                 {
                     for (int i = 0; i < tabArr.Length; i++)
@@ -503,7 +506,6 @@ namespace ModSettingsTool.UI
                             if (tog != null && sli != null) { source = t; refToggle = tog; refSlider = sli; }
                         }
                         if (refDropdown == null) refDropdown = FindDropdownTemplate(t);
-                        if (refInput == null) refInput = FindInputTemplate(t);
                     }
                 }
                 if (source == null || refToggle == null || refSlider == null)
@@ -516,7 +518,6 @@ namespace ModSettingsTool.UI
                     if (!_pendingLogged) { _pendingLogged = true; Plugin.Logger.LogDebug("[ModsTab] settings tab rows not usable yet; the Mods tab will inject on a later open."); }
                     return;
                 }
-                if (refInput == null) refInput = FindAnyInputField(); // settings tabs have none, clone any loaded field
 
                 GameObject panel = UnityEngine.Object.Instantiate(source.gameObject, source.transform.parent, false);
                 panel.name = "Mod Settings Tool Tab";
@@ -547,9 +548,9 @@ namespace ModSettingsTool.UI
                     return;
                 }
 
-                Plugin.Logger.LogDebug($"[ModsTab] building two-pane, templates toggle:{refToggle != null} slider:{refSlider != null} dropdown:{refDropdown != null} input:{refInput != null}; mods:{ModRegistry.Cache.Count}.");
+                Plugin.Logger.LogDebug($"[ModsTab] building two-pane, templates toggle:{refToggle != null} slider:{refSlider != null} dropdown:{refDropdown != null}; mods:{ModRegistry.Cache.Count}.");
 
-                PopulateMods(content, refToggle!, refSlider!, refDropdown, refInput);
+                PopulateMods(content, refToggle!, refSlider!, refDropdown);
 
                 AppendTab(tabs, windowTab);
                 _builtPanel = panel;
@@ -570,7 +571,7 @@ namespace ModSettingsTool.UI
 
         // ── the two-pane page ─────────────────────────────────────────────────────────────────────────
 
-        private static void PopulateMods(Transform content, GameObject refToggle, GameObject refSlider, GameObject? refDropdown, GameObject? refInput)
+        private static void PopulateMods(Transform content, GameObject refToggle, GameObject refSlider, GameObject? refDropdown)
         {
             try
             {
@@ -585,7 +586,6 @@ namespace ModSettingsTool.UI
                 _refToggle = refToggle;
                 _refSlider = refSlider;
                 _refDropdown = refDropdown;
-                _refInput = refInput;
                 _selected = null;
                 _modButtons.Clear();
 
@@ -1300,13 +1300,37 @@ namespace ModSettingsTool.UI
             UiBuild.MakeLabel(_labelTemplate!, _controlParent!, I18n.T("ui.readOnlyValue", ("label", b.DisplayName), ("value", val), ("state", I18n.T("ui.readOnlySuffix"))), UiTheme.FaintText, 15f, true, false);
         }
 
-        // IntInput / FloatInput / TextInput: a left label + a right TMP_InputField. CLONE a real loaded field
-        // when one exists (it has a working caret + selection); otherwise fall back to building one from
-        // scratch. TextInput rows also get a colour swatch previewing any colour code the value parses to.
+        // IntInput / FloatInput / TextInput: a left label + a right text box. TextInput rows also get a colour
+        // swatch previewing any colour code the value parses to.
         private static void AddInputField(ConfigBinding b)
         {
-            if (_refInput != null) AddClonedInput(b);
-            else AddScratchInput(b);
+            GameObject? row = null;
+            try
+            {
+                bool isText = b.Kind == ControlKind.TextInput;
+                float inputW = isText ? 300f : 170f;        // a fixed-width well, right-aligned (not a % of the wide pane)
+                float swatchRoom = isText ? 32f : 0f;       // space reserved at the row's right edge for the colour swatch
+
+                row = CloneControlRow(b.DisplayName, inputW + swatchRoom, out _); // game row chrome + title
+                TMP_InputField input = MakeRowTextBox(row.transform, "Input", inputW, swatchRoom + 4f);
+                input.contentType = b.Kind == ControlKind.IntInput ? TMP_InputField.ContentType.IntegerNumber
+                                  : b.Kind == ControlKind.FloatInput ? TMP_InputField.ContentType.DecimalNumber
+                                  : TMP_InputField.ContentType.Standard;
+                input.SetTextWithoutNotify(EffectiveValue(b)?.ToString() ?? ""); // staged text survives a search rebuild
+
+                Image? swatch = isText ? MakeSwatch(row.transform) : null;
+                if (swatch != null) UpdateSwatch(swatch, input.text);
+
+                WireInputEndEdit(b, input);
+                if (swatch != null) { Image sw = swatch; UiListeners.OnValueChanged(input, s => UpdateSwatch(sw, s)); }
+                SetSnap(b, () => { try { input.SetTextWithoutNotify(b.Default?.ToString() ?? ""); if (swatch != null) UpdateSwatch(swatch, input.text); } catch { } });
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger.LogWarning($"[ModsTab] input '{b.Key}' failed: {ex.GetType().Name}: {ex.Message}");
+                if (row != null) { try { UnityEngine.Object.Destroy(row); } catch { } }
+                AddReadOnly(b);
+            }
         }
 
         private static Image? MakeSwatch(Transform row)
@@ -1323,229 +1347,7 @@ namespace ModSettingsTool.UI
             catch { return null; }
         }
 
-        private static void AddClonedInput(ConfigBinding b)
-        {
-            try
-            {
-                bool isText = b.Kind == ControlKind.TextInput;
-                float inputW = isText ? 300f : 170f;        // a fixed-width well, right-aligned (not a % of the wide pane)
-                float swatchRoom = isText ? 32f : 0f;       // space reserved at the row's right edge for the colour swatch
-
-                GameObject row = CloneControlRow(b.DisplayName, inputW + swatchRoom, out _); // game row chrome + title
-
-                GameObject inGo = UnityEngine.Object.Instantiate(_refInput!, row.transform, false);
-                inGo.name = "Input";
-                inGo.SetActive(true);
-                RectTransform irt = inGo.GetComponent<RectTransform>();
-                if (irt != null) { irt.anchorMin = irt.anchorMax = new Vector2(1f, 0.5f); irt.pivot = new Vector2(1f, 0.5f); irt.sizeDelta = new Vector2(inputW, 30f); irt.anchoredPosition = new Vector2(-(swatchRoom + 4f), 0f); irt.localScale = Vector3.one; }
-
-                TMP_InputField? input = inGo.GetComponent<TMP_InputField>();
-                if (input == null) { UnityEngine.Object.Destroy(inGo); AddScratchInput(b); return; }
-
-                foreach (TextMeshProUGUI t in inGo.GetComponentsInChildren<TextMeshProUGUI>(true)) UiBuild.DisableLoc(t);
-                NormalizeClonedInput(inGo, input);
-
-                input.contentType = b.Kind == ControlKind.IntInput ? TMP_InputField.ContentType.IntegerNumber
-                                  : b.Kind == ControlKind.FloatInput ? TMP_InputField.ContentType.DecimalNumber
-                                  : TMP_InputField.ContentType.Standard;
-                input.lineType = TMP_InputField.LineType.SingleLine;
-                input.readOnly = false;
-                input.interactable = true;
-                input.SetTextWithoutNotify(EffectiveValue(b)?.ToString() ?? ""); // staged text survives a search rebuild
-
-                Image? swatch = isText ? MakeSwatch(row.transform) : null;
-                if (swatch != null) UpdateSwatch(swatch, input.text);
-
-                WireInputEndEdit(b, input);
-                if (swatch != null) { Image sw = swatch; UiListeners.OnValueChanged(input, s => UpdateSwatch(sw, s)); }
-                SetSnap(b, () => { try { input.SetTextWithoutNotify(b.Default?.ToString() ?? ""); if (swatch != null) UpdateSwatch(swatch, input.text); } catch { } });
-            }
-            catch (Exception ex)
-            {
-                Plugin.Logger.LogWarning($"[ModsTab] cloned input '{b.Key}' failed: {ex.GetType().Name}: {ex.Message}");
-                AddScratchInput(b);
-            }
-        }
-
-        // The clone source is whatever TMP_InputField Resources hands back first (often a game/other-mod field
-        // with a rounded "pill" background and a placeholder or title text), so normalize the clone to a plain,
-        // readable rectangle that holds exactly ONE visible text, the editable textComponent. Without this a
-        // pill-sprite source renders oval and its placeholder/label overlaps the value text.
-        private static void NormalizeClonedInput(GameObject inGo, TMP_InputField input)
-        {
-            try
-            {
-                // Background → flat rectangle (drop any rounded sprite on the root and the Selectable target).
-                Image? rootBg = inGo.GetComponent<Image>();
-                FlattenImage(rootBg);
-                Image? selImg = null;
-                try { selImg = input.image; } catch { }
-                FlattenImage(selImg);
-
-                TMP_Text? txt = input.textComponent;
-                int keepText = txt != null ? txt.GetInstanceID() : 0;
-                int keepBg = rootBg != null ? rootBg.GetInstanceID() : 0;
-                int keepSel = selImg != null ? selImg.GetInstanceID() : 0;
-
-                // The field must hold exactly ONE visible text. Drop the placeholder entirely (so the field can't
-                // re-show it when the value is empty) and disable every OTHER graphic the source carried, a
-                // mirrored duplicate of the value text and any numeric-stepper "+/-" marks. Those marks may be
-                // legacy UI.Text or Image, so sweep the Graphic base, not just TMP.
-                try { input.placeholder = null; } catch { }
-
-                // Drop any serialized onValueChanged / onEndEdit the arbitrary clone source carried, by replacing
-                // the whole event object. AddClonedInput re-adds our staged handlers afterward; a
-                // numeric input adds NO onValueChanged, so without this its template's persistent listener (a real
-                // game/mod action) would fire on every keystroke.
-                try { input.onValueChanged = new TMP_InputField.OnChangeEvent(); } catch { }
-                try { input.onEndEdit = new TMP_InputField.SubmitEvent(); } catch { }
-                // ...and the focus/submit/selection events too, the arbitrary clone source may have serialized
-                // onSelect/onDeselect/onSubmit/text-selection actions that would fire on focus, blur, or submit.
-                try { input.onSubmit = new TMP_InputField.SubmitEvent(); } catch { }
-                try { input.onSelect = new TMP_InputField.SelectionEvent(); } catch { }
-                try { input.onDeselect = new TMP_InputField.SelectionEvent(); } catch { }
-                try { input.onTextSelection = new TMP_InputField.TextSelectionEvent(); } catch { }
-                try { input.onEndTextSelection = new TMP_InputField.TextSelectionEvent(); } catch { }
-
-                foreach (Graphic g in inGo.GetComponentsInChildren<Graphic>(true))
-                {
-                    if (g == null) continue;
-                    int id = g.GetInstanceID();
-                    if (id == keepText || id == keepBg || id == keepSel) continue;
-                    if (g.gameObject.name.Contains("Caret")) continue; // the field regenerates this on focus
-                    g.enabled = false;
-                }
-
-                // Neutralize any cloned sub-controls (e.g. a stepper's +/- buttons) so a stray click can't drive
-                // the source field's serialized action. The input itself stays interactable.
-                foreach (Selectable s in inGo.GetComponentsInChildren<Selectable>(true))
-                {
-                    if (s == null) continue;
-                    try { if (s.GetInstanceID() == input.GetInstanceID()) continue; } catch { }
-                    try { s.interactable = false; s.enabled = false; } catch { }
-                }
-
-                // Disable any FOREIGN behaviour the clone source carried. The clone source is just "some loaded
-                // TMP_InputField" (Resources.FindObjectsOfTypeAll), on the main menu that is often the money-HUD
-                // field, whose updater script keeps running on our clone and rewrites it every frame with the
-                // game's "$0.<size=...>00" string (shown literally since we set richText=false) AND thrashes
-                // layout (which destabilises the right-pane scroll). Keep ONLY the input field, its text/bg
-                // graphics, and the essential masking/scroll bits; switch every other component off. Foreign
-                // game types resolve to a base wrapper, but Behaviour.enabled works regardless of the real type.
-                foreach (Behaviour comp in inGo.GetComponentsInChildren<Behaviour>(true))
-                {
-                    if (comp == null) continue;
-                    try
-                    {
-                        if (comp.TryCast<TMP_InputField>() != null) continue; // the field itself
-                        if (comp.TryCast<Graphic>() != null) continue;        // Image bg + TMP text/placeholder
-                        if (comp.TryCast<RectMask2D>() != null) continue;
-                        if (comp.TryCast<Mask>() != null) continue;
-                        if (comp.TryCast<ScrollRect>() != null) continue;     // a long-text field's own viewport scroll
-                        comp.enabled = false;
-                    }
-                    catch { }
-                }
-
-                if (txt != null)
-                {
-                    txt.enableAutoSizing = false;
-                    txt.fontSize = 18f;
-                    txt.richText = false; // show colour codes etc. literally, never parse the value as TMP markup
-                    txt.color = UiTheme.InputText; // dark text on the pale well (readable)
-                    // Vertical mode MUST be Middle (Left), not Midline: the Midline metric sits low so the caret's
-                    // top clips off (the half-caret); Left = horizontal-Left + vertical-Middle gives a full caret.
-                    txt.alignment = TextAlignmentOptions.Left;
-                    // Strip any negative/mirror scale baked into the source transforms on the kept text's chain.
-                    Transform tr = txt.transform;
-                    int rootId = inGo.transform.GetInstanceID();
-                    for (int i = 0; i < 8 && tr != null; i++)
-                    {
-                        tr.localScale = Vector3.one;
-                        if (tr.GetInstanceID() == rootId) break;
-                        tr = tr.parent;
-                    }
-                }
-
-                // Dark caret on the pale well + a delineating outline, matching the scratch/search fields.
-                try { input.customCaretColor = true; input.caretColor = UiTheme.InputText; input.selectionColor = new Color(0.30f, 0.55f, 1f, 0.45f); } catch { }
-                try { Outline ol = inGo.GetComponent<Outline>(); if (ol == null) ol = inGo.AddComponent<Outline>(); if (ol != null) { ol.effectColor = UiTheme.InputOutline; ol.effectDistance = new Vector2(1f, -1f); } } catch { }
-            }
-            catch (Exception ex)
-            {
-                Plugin.Logger.LogWarning($"[ModsTab] normalize input '{input?.name}' failed: {ex.GetType().Name}: {ex.Message}");
-            }
-        }
-
-        private static void FlattenImage(Image? img)
-        {
-            if (img == null) return;
-            img.overrideSprite = null;
-            img.sprite = null;
-            img.type = Image.Type.Simple;
-            img.color = UiTheme.InputBg; // pale field (readable dark text), matching the search/scratch wells
-            img.raycastTarget = true;
-        }
-
-        // Fallback when no real TMP_InputField is available to clone.
-        private static void AddScratchInput(ConfigBinding b)
-        {
-            try
-            {
-                bool isText = b.Kind == ControlKind.TextInput;
-                float inputW = isText ? 300f : 170f;        // a fixed-width well, right-aligned (not a % of the wide pane)
-                float swatchRoom = isText ? 32f : 0f;       // space reserved at the row's right edge for the colour swatch
-
-                GameObject row = CloneControlRow(b.DisplayName, inputW + swatchRoom, out _); // game row chrome + title
-
-                GameObject inGo = UiBuild.NewRect("Input", row.transform);
-                RectTransform irt = inGo.GetComponent<RectTransform>();
-                if (irt != null) { irt.anchorMin = irt.anchorMax = new Vector2(1f, 0.5f); irt.pivot = new Vector2(1f, 0.5f); irt.sizeDelta = new Vector2(inputW, 30f); irt.anchoredPosition = new Vector2(-(swatchRoom + 4f), 0f); }
-                Image inBg = inGo.AddComponent<Image>();
-                if (inBg != null) { inBg.color = UiTheme.InputBg; inBg.raycastTarget = true; }
-                Outline obg = inGo.AddComponent<Outline>();
-                if (obg != null) { obg.effectColor = UiTheme.InputOutline; obg.effectDistance = new Vector2(1f, -1f); }
-
-                GameObject area = UiBuild.NewRect("Text Area", inGo.transform);
-                RectTransform art = area.GetComponent<RectTransform>();
-                if (art != null) { art.anchorMin = new Vector2(0f, 0f); art.anchorMax = new Vector2(1f, 1f); art.offsetMin = new Vector2(6f, 2f); art.offsetMax = new Vector2(-6f, -2f); }
-                area.AddComponent<RectMask2D>();
-
-                TextMeshProUGUI? txt = ConfigInputText(area.transform);
-                Image? swatch = isText ? MakeSwatch(row.transform) : null;
-
-                TMP_InputField input = inGo.AddComponent<TMP_InputField>();
-                if (input != null && txt != null)
-                {
-                    input.textViewport = art;
-                    input.textComponent = txt;
-                    input.contentType = b.Kind == ControlKind.IntInput ? TMP_InputField.ContentType.IntegerNumber
-                                      : b.Kind == ControlKind.FloatInput ? TMP_InputField.ContentType.DecimalNumber
-                                      : TMP_InputField.ContentType.Standard;
-                    input.lineType = TMP_InputField.LineType.SingleLine;
-                    ConfigInputCaret(input);
-                    input.text = EffectiveValue(b)?.ToString() ?? ""; // staged text survives a search rebuild
-
-                    WireInputEndEdit(b, input);
-                    if (swatch != null)
-                    {
-                        Image sw = swatch;
-                        UpdateSwatch(sw, input.text);
-                        UiListeners.OnValueChanged(input, s => UpdateSwatch(sw, s));
-                    }
-                    TMP_InputField inputRef = input;
-                    Image? swatchRef = swatch;
-                    SetSnap(b, () => { try { inputRef.SetTextWithoutNotify(b.Default?.ToString() ?? ""); if (swatchRef != null) UpdateSwatch(swatchRef, inputRef.text); } catch { } });
-                }
-            }
-            catch (Exception ex)
-            {
-                Plugin.Logger.LogWarning($"[ModsTab] input '{b.Key}' failed: {ex.GetType().Name}: {ex.Message}");
-                AddReadOnly(b);
-            }
-        }
-
-        // End-edit commit for a cloned/scratch input. A text field stages the raw string; a NUMERIC field only
+        // End-edit commit for a value field. A text field stages the raw string; a NUMERIC field only
         // stages when the text parses, invalid/blank numeric input is rejected and the field reverts to the live
         // value, so SaveStaged can never clear an unparsable edit and log it as "saved" while the live
         // ConfigEntry stays unchanged (and the box still shows the bad text).
@@ -1692,7 +1494,7 @@ namespace ModSettingsTool.UI
 
                 // Route the hex row (CloneControlRow uses _controlParent) + sliders into the collapsible body.
                 _controlParent = container;
-                TMP_InputField? hex = MakeHexField(container, b, Canon(c0), s => pull(s));
+                TMP_InputField? hex = MakeHexField(Canon(c0), s => pull(s));
                 (Slider? slR, Action<float>? setR) = AddSlider(_refSlider!, container, "R", 0f, 255f, c0.r * 255f, true, _ => push());
                 (Slider? slG, Action<float>? setG) = AddSlider(_refSlider!, container, "G", 0f, 255f, c0.g * 255f, true, _ => push());
                 (Slider? slB, Action<float>? setB) = AddSlider(_refSlider!, container, "B", 0f, 255f, c0.b * 255f, true, _ => push());
@@ -1757,39 +1559,29 @@ namespace ModSettingsTool.UI
             }
         }
 
-        // A cloned single-line hex input ("#RRGGBB[AA]") for the colour editor. Returns null if no field template
-        // exists (the caller keeps the sliders). Reuses NormalizeClonedInput to flatten the arbitrary clone.
-        private static TMP_InputField? MakeHexField(Transform parent, ConfigBinding b, string initial, Action<string> onEdit)
+        // The hex text box ("#RRGGBB[AA]") of the colour editor. Returns null if it cannot be built (the caller
+        // keeps the sliders).
+        private static TMP_InputField? MakeHexField(string initial, Action<string> onEdit)
         {
-            if (_refInput == null) return null;
+            GameObject? row = null;
             try
             {
                 const float hexW = 200f;
-                GameObject row = CloneControlRow(I18n.T("ui.hex"), hexW, out _); // game row chrome + title, matching the other rows
-
-                GameObject inGo = UnityEngine.Object.Instantiate(_refInput, row.transform, false);
-                inGo.name = "Hex Input";
-                inGo.SetActive(true);
-                RectTransform irt = inGo.GetComponent<RectTransform>();
-                if (irt != null) { irt.anchorMin = irt.anchorMax = new Vector2(1f, 0.5f); irt.pivot = new Vector2(1f, 0.5f); irt.sizeDelta = new Vector2(hexW, 30f); irt.anchoredPosition = new Vector2(-4f, 0f); irt.localScale = Vector3.one; }
-
-                TMP_InputField? input = inGo.GetComponent<TMP_InputField>();
-                if (input == null) { UnityEngine.Object.Destroy(inGo); return null; }
-
-                foreach (TextMeshProUGUI t in inGo.GetComponentsInChildren<TextMeshProUGUI>(true)) UiBuild.DisableLoc(t);
-                NormalizeClonedInput(inGo, input);
-                input.contentType = TMP_InputField.ContentType.Standard;
-                input.lineType = TMP_InputField.LineType.SingleLine;
+                row = CloneControlRow(I18n.T("ui.hex"), hexW, out _); // game row chrome + title, matching the other rows
+                TMP_InputField input = MakeRowTextBox(row.transform, "Hex Input", hexW, 4f);
                 input.characterLimit = 9; // "#RRGGBBAA"
-                input.readOnly = false;
-                input.interactable = true;
                 input.SetTextWithoutNotify(initial);
 
                 UiListeners.OnValueChanged(input, onEdit); // live as they type
                 UiListeners.OnEndEdit(input, onEdit);       // and on commit
                 return input;
             }
-            catch { return null; }
+            catch (Exception ex)
+            {
+                Plugin.Logger.LogWarning($"[ModsTab] hex field failed: {ex.GetType().Name}: {ex.Message}");
+                if (row != null) { try { UnityEngine.Object.Destroy(row); } catch { } }
+                return null;
+            }
         }
 
         private static void StageColor(ConfigBinding b, string canon)
@@ -1903,35 +1695,75 @@ namespace ModSettingsTool.UI
             try { return Plugin.Settings.ShowDescriptions.Value; } catch { return true; }
         }
 
-        // Shared crisp-text setup for a scratch input field's text component: an opaque white label that fills the
-        // text area, a small left margin so the caret at position 0 is not half-clipped by the area's mask, and
-        // richText off so a value is never parsed as TMP markup. Returns the TextMeshProUGUI (null on failure).
-        private static TextMeshProUGUI? ConfigInputText(Transform area)
+        // Every text box of the tab comes from here: the value rows, the colour editor's hex field and the search
+        // box. It is built from scratch and never copied from a text field of the game, because a copy inherits
+        // whatever its source carries. Value fields used to be copies of the first TMP_InputField Unity listed. In
+        // a store that is often the tablet's quantity field, whose background image ships switched off, so the
+        // values stood on the row like plain text. Other sources brought a faint tint, no text mask or a script
+        // that kept rewriting the value.
+        //
+        // The box stays inactive until it is complete: TMP_InputField makes its caret in OnEnable, and only if its
+        // text component is set by then. Without this, a box added to a visible page would never show a caret.
+        // The caller places the box, then sets its content type, limit and text. Throws if Unity refuses a part.
+        private static TMP_InputField MakeTextBox(Transform parent, string name, float fontSize, Vector2 inset)
         {
-            GameObject txtGo = UiBuild.MakeLabel(_labelTemplate!, area, "", new Color(1f, 1f, 1f, 1f), 16f, false, false);
+            GameObject go = UiBuild.NewRect(name, parent);
+            go.SetActive(false);
+
+            Image bg = go.AddComponent<Image>();
+            bg.color = UiTheme.InputBg;
+            bg.raycastTarget = true;
+            Outline line = go.AddComponent<Outline>();
+            line.effectColor = UiTheme.InputOutline;
+            line.effectDistance = new Vector2(1f, -1f);
+
+            GameObject area = UiBuild.NewRect("Text Area", go.transform);
+            RectTransform art = area.GetComponent<RectTransform>();
+            art.anchorMin = Vector2.zero; art.anchorMax = Vector2.one; art.offsetMin = inset; art.offsetMax = -inset;
+            area.AddComponent<RectMask2D>();
+
+            TMP_InputField input = go.AddComponent<TMP_InputField>();
+            input.textViewport = art;
+            input.textComponent = ConfigInputText(area.transform, fontSize);
+            input.lineType = TMP_InputField.LineType.SingleLine;
+            ConfigInputCaret(input);
+
+            go.SetActive(true);
+            return input;
+        }
+
+        // A text box at the right end of a setting row: a fixed width, `right` px from the row's right edge.
+        private static TMP_InputField MakeRowTextBox(Transform row, string name, float width, float right)
+        {
+            TMP_InputField input = MakeTextBox(row, name, 18f, new Vector2(6f, 2f));
+            RectTransform rt = input.GetComponent<RectTransform>();
+            rt.anchorMin = rt.anchorMax = new Vector2(1f, 0.5f);
+            rt.pivot = new Vector2(1f, 0.5f);
+            rt.sizeDelta = new Vector2(width, 30f);
+            rt.anchoredPosition = new Vector2(-right, 0f);
+            return input;
+        }
+
+        // The text of a text box: it fills the text area, with a small side margin so the caret at position 0 is
+        // not half-clipped by the area's mask, and richText off so a value is never parsed as TMP markup.
+        private static TextMeshProUGUI ConfigInputText(Transform area, float fontSize)
+        {
+            GameObject txtGo = UiBuild.MakeLabel(_labelTemplate!, area, "", UiTheme.InputText, fontSize, false, false); // dark text on the pale well
             RectTransform trt = txtGo.GetComponent<RectTransform>();
             if (trt != null) { trt.anchorMin = Vector2.zero; trt.anchorMax = Vector2.one; trt.offsetMin = Vector2.zero; trt.offsetMax = Vector2.zero; trt.pivot = new Vector2(0.5f, 0.5f); }
             TextMeshProUGUI? txt = txtGo.GetComponent<TextMeshProUGUI>();
-            if (txt != null)
-            {
-                txt.enableAutoSizing = false;
-                txt.fontSize = 16f;
-                txt.richText = false;
-                txt.color = UiTheme.InputText; // dark text on the pale well (readable; the dark well washed it out before)
-                try { txt.enableVertexGradient = false; txt.alpha = 1f; } catch { }
-                // Vertical mode MUST be Middle (geometric centre), not Midline: TMP derives the caret height from the
-                // line's vertical metric, and the Midline metric sits low so the glyph box rides up and the caret's
-                // top clips off, the "half caret". TextAlignmentOptions.Left = horizontal-Left + vertical-Middle.
-                txt.alignment = TextAlignmentOptions.Left;
-                try { txt.margin = new Vector4(3f, 0f, 3f, 0f); } catch { } // keep the caret off the mask edge
-                try { txt.ForceMeshUpdate(); } catch { } // refresh metrics so the caret takes our font size's full height
-            }
+            if (txt == null) throw new InvalidOperationException("the label template has no text component");
+            txt.richText = false;
+            try { txt.enableVertexGradient = false; txt.alpha = 1f; } catch { }
+            // Vertical mode MUST be Middle (geometric centre), not Midline: TMP derives the caret height from the
+            // line's vertical metric, and the Midline metric sits low so the glyph box rides up and the caret's
+            // top clips off, the "half caret". TextAlignmentOptions.Left = horizontal-Left + vertical-Middle.
+            txt.alignment = TextAlignmentOptions.Left;
+            try { txt.margin = new Vector4(3f, 0f, 3f, 0f); } catch { } // keep the caret off the mask edge
             return txt;
         }
 
-        // Shared caret/selection setup: a solid (non-blinking) white caret, blue selection, and NO select-all on
-        // focus, so re-focusing after a deferred search rebuild leaves the caret where we placed it (at the end)
-        // instead of highlighting everything (which the next keystroke would replace).
+        // The caret and selection of a text box: a solid (non-blinking) dark caret and a blue selection.
         private static void ConfigInputCaret(TMP_InputField input)
         {
             input.caretWidth = 3;
@@ -1939,7 +1771,6 @@ namespace ModSettingsTool.UI
             input.caretColor = UiTheme.InputText; // dark caret on the pale well
             input.selectionColor = new Color(0.30f, 0.55f, 1f, 0.45f);
             input.caretBlinkRate = 0f; // solid (always visible) caret
-            try { input.onFocusSelectAll = false; } catch { }
         }
 
         // Anchor a setting label to fill its row from the left, stopping a fixed distance from the right edge so a
@@ -1979,12 +1810,22 @@ namespace ModSettingsTool.UI
                         titleTmp = t;
                     }
 
-                    // Hide + neutralize the cloned toggle's checkbox so only the row chrome + title remain. NEVER
-                    // disable a graphic that IS the row root (that would erase the blue panel we are cloning FOR).
+                    // Take the checkbox out so only the row chrome + title remain. It goes as a WHOLE object: the game
+                    // keeps its gamepad script (GamepadUISelectable) beside the Toggle, and one left behind without
+                    // its Toggle throws when it wakes up and on every change between mouse and gamepad.
                     foreach (Toggle tog in go.GetComponentsInChildren<Toggle>(true))
                     {
                         if (tog == null) continue;
                         try { tog.onValueChanged = new Toggle.ToggleEvent(); } catch { } // drop the serialized game action
+                        GameObject box = tog.gameObject;
+                        if (box != go && (titleTmp == null || !titleTmp.transform.IsChildOf(box.transform)))
+                        {
+                            box.SetActive(false);
+                            UnityEngine.Object.Destroy(box);
+                            continue;
+                        }
+                        // The game's rows never look like this: the Toggle sits on the row itself or holds the title.
+                        // Then only the control goes, NEVER the row's own graphic (the blue panel we are cloning FOR).
                         try { tog.interactable = false; tog.enabled = false; } catch { }
                         try { if (tog.graphic != null) tog.graphic.enabled = false; } catch { }                                    // checkmark
                         try { if (tog.targetGraphic != null && tog.targetGraphic.gameObject != go) tog.targetGraphic.enabled = false; } catch { } // checkbox box (never the row bg)
@@ -2005,10 +1846,7 @@ namespace ModSettingsTool.UI
         }
 
         // The persistent per-mod search box (right pane top strip), lives OUTSIDE the rebuilt scroll content so
-        // live-filtering keeps focus. Built FROM SCRATCH (not cloned) on purpose: cloning "any loaded
-        // TMP_InputField" pulled in, on the main menu, the money-HUD field, whose updater script kept rewriting
-        // the box with the game's "$0.<size=...>00" string and could not be reliably stripped off the clone. A
-        // scratch field carries zero game components, so it stays clean and left-aligned.
+        // live-filtering keeps focus.
         private static void BuildSearchField(Transform host)
         {
             try
@@ -2023,32 +1861,13 @@ namespace ModSettingsTool.UI
                 _searchLabel = lt;
 
                 // A taller well + text area gives the caret full vertical room (the smoke report: a half-height caret).
-                GameObject inGo = UiBuild.NewRect("MST SearchInput", host);
-                RectTransform irt = inGo.GetComponent<RectTransform>();
-                if (irt != null) { irt.anchorMin = new Vector2(0f, 0.06f); irt.anchorMax = new Vector2(1f, 0.94f); irt.offsetMin = new Vector2(80f, 0f); irt.offsetMax = new Vector2(-10f, 0f); }
-                Image bg = inGo.AddComponent<Image>();
-                if (bg != null) { bg.color = UiTheme.InputBg; bg.raycastTarget = true; }
-                Outline obg = inGo.AddComponent<Outline>();
-                if (obg != null) { obg.effectColor = UiTheme.InputOutline; obg.effectDistance = new Vector2(1f, -1f); }
-
-                GameObject area = UiBuild.NewRect("Text Area", inGo.transform);
-                RectTransform art = area.GetComponent<RectTransform>();
-                if (art != null) { art.anchorMin = Vector2.zero; art.anchorMax = Vector2.one; art.offsetMin = new Vector2(8f, 3f); art.offsetMax = new Vector2(-8f, -3f); }
-                area.AddComponent<RectMask2D>();
-
-                TextMeshProUGUI? txt = ConfigInputText(area.transform);
-
-                TMP_InputField input = inGo.AddComponent<TMP_InputField>();
-                if (input == null || txt == null) return;
-                input.textViewport = art;
-                input.textComponent = txt;
-                input.contentType = TMP_InputField.ContentType.Standard;
-                input.lineType = TMP_InputField.LineType.SingleLine;
+                TMP_InputField input = MakeTextBox(host, "MST SearchInput", 16f, new Vector2(8f, 3f));
+                RectTransform irt = input.GetComponent<RectTransform>();
+                irt.anchorMin = new Vector2(0f, 0.06f); irt.anchorMax = new Vector2(1f, 0.94f); irt.offsetMin = new Vector2(80f, 0f); irt.offsetMax = new Vector2(-10f, 0f);
                 input.characterLimit = 64;
-                ConfigInputCaret(input);
-                input.readOnly = false;
-                input.interactable = true;
-                input.SetTextWithoutNotify("");
+                // No select-all on focus: re-focusing after a deferred search rebuild must leave the caret at the end
+                // instead of highlighting everything (which the next keystroke would replace).
+                try { input.onFocusSelectAll = false; } catch { }
 
                 UiListeners.OnValueChanged(input, OnFilterChanged); // live filter as the player types
                 _searchField = input;
@@ -2363,32 +2182,27 @@ namespace ModSettingsTool.UI
             try
             {
                 if (_capturing != null) { EndCapture(); return false; }
+                FinishTyping();
                 if (IsDirty) { ShowUnsavedModal(CloseSettings); return false; }
             }
             catch { }
             return true;
         }
 
-        // No TMP_InputField exists in the settings tabs, so clone any one loaded in memory, a real field has
-        // a working caret + selection, unlike one assembled from scratch.
-        private static GameObject? FindAnyInputField()
+        // Esc closes the window while a value field may still have the keyboard, and a field stages its edit only
+        // when it gives the keyboard up. End the typing first, so a half-typed value raises the unsaved-changes
+        // prompt like any other edit. (A click on Back, Save or another mod takes the keyboard away by itself.)
+        private static void FinishTyping()
         {
             try
             {
-                var all = Resources.FindObjectsOfTypeAll<TMP_InputField>();
-                if (all != null)
-                {
-                    for (int i = 0; i < all.Length; i++)
-                    {
-                        TMP_InputField f = all[i];
-                        if (f == null || f.gameObject == null) continue;
-                        Plugin.Logger.LogDebug($"[ModsTab] input-field template = '{f.gameObject.name}'.");
-                        return f.gameObject;
-                    }
-                }
+                EventSystem? events = EventSystem.current;
+                GameObject? selected = events != null ? events.currentSelectedGameObject : null;
+                TMP_InputField? field = selected != null ? selected.GetComponent<TMP_InputField>() : null;
+                if (field == null || !field.isFocused || _rightContent == null) return;
+                if (field.transform.IsChildOf(_rightContent)) field.DeactivateInputField();
             }
-            catch (Exception ex) { Plugin.Logger.LogWarning($"[ModsTab] input-field search failed: {ex.Message}"); }
-            return null;
+            catch { }
         }
 
         // ── the unsaved-changes modal (Save / Discard Changes / Cancel) ───────────────────────────────
@@ -2741,18 +2555,6 @@ namespace ModSettingsTool.UI
                 catch { }
             }
             return null;
-        }
-
-        // A TMP_InputField anywhere in the tab to clone for text/number entry (often absent in the settings
-        // tabs, then it stays null and those controls render read-only).
-        private static GameObject? FindInputTemplate(WindowTab tab)
-        {
-            try
-            {
-                TMP_InputField? f = tab.GetComponentInChildren<TMP_InputField>(true);
-                return f != null ? f.gameObject : null;
-            }
-            catch { return null; }
         }
 
         // Warn at most once per scene for a genuine structural anomaly (own flag, kept separate from the build

@@ -18,7 +18,7 @@ It works with any BepInEx mod that uses the standard configuration system, so th
 
 ## Requirements
 
-- Supermarket Simulator 1.7.3
+- Supermarket Simulator 1.7.4 or 1.7.3
 - Tobey's BepInEx Pack for Supermarket Simulator
 
 ## Install

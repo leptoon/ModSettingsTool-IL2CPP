@@ -45,16 +45,6 @@ namespace ModSettingsTool.UI
                 }
                 if (!enabled) return;
 
-                if (Time.unscaledTime >= _nextLocalePoll)
-                {
-                    _nextLocalePoll = Time.unscaledTime + LocalePollInterval;
-                    if (I18n.RefreshRuntimeLocale())
-                    {
-                        MainMenuModList.RefreshLocaleText();
-                        ModsTab.RefreshLocaleText();
-                    }
-                }
-
                 string scene = SceneManager.GetActiveScene().name;
                 if (scene != _lastScene)
                 {
@@ -66,7 +56,18 @@ namespace ModSettingsTool.UI
                     OnSceneChanged(scene);
                 }
 
-                if (PatchGate.InMenu())
+                if (scene is not (PatchGate.MainMenu or PatchGate.MainScene or PatchGate.CoopScene)) return;
+                if (Time.unscaledTime >= _nextLocalePoll)
+                {
+                    _nextLocalePoll = Time.unscaledTime + LocalePollInterval;
+                    if (I18n.RefreshRuntimeLocale())
+                    {
+                        MainMenuModList.RefreshLocaleText();
+                        ModsTab.RefreshLocaleText();
+                    }
+                }
+
+                if (scene == PatchGate.MainMenu)
                 {
                     // A runtime flip of [General] ShowMainMenuList must take effect live, both ways: build it when
                     // on, tear it down when off. EnsureBuilt is idempotent; Invalidate no-ops when nothing is built.
@@ -79,7 +80,7 @@ namespace ModSettingsTool.UI
                     ModsTab.Tick();
                     BuildFallback();
                 }
-                else if (PatchGate.InStore())
+                else
                 {
                     // Per-frame: key-rebind capture (cheap when idle).
                     ModsTab.Tick();

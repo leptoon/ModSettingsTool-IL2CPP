@@ -55,10 +55,11 @@ if [ ! -f "$BUILD_DIR/$DLL" ]; then
   exit 1
 fi
 
-# 2. Copy (back up the prior DLL once) + 3. VERIFY the deployed bytes match the build output.
-mkdir -p "$PLUGIN_DIR"
+# 2. Copy (back up the prior DLL into build/deploy-backup/, not beside the plugin)
+#    + 3. VERIFY the deployed bytes match the build output.
+mkdir -p "$PLUGIN_DIR" "$BUILD_DIR/deploy-backup"
 dest="$PLUGIN_DIR/$DLL"
-[ -f "$dest" ] && cp -f "$dest" "$dest.bak"
+[ -f "$dest" ] && cp -f "$dest" "$BUILD_DIR/deploy-backup/$DLL.previous"
 cp -f "$BUILD_DIR/$DLL" "$dest"
 if [ "$(md5sum < "$dest")" != "$(md5sum < "$BUILD_DIR/$DLL")" ]; then
   echo "[deploy] VERIFY FAILED: deployed $DLL does not match the fresh build output." >&2
@@ -70,6 +71,8 @@ SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo '?')"
 echo "[deploy] OK: deployed commit $SHA -> $dest"
 
 # 4. If the game is already running it has the OLD DLL mapped; it must be restarted.
-if ps -eo comm 2>/dev/null | grep -qiE 'Supermarket|wine-preloader'; then
+# Git Bash's ps does not list Windows processes, so ask tasklist; ps covers Linux/Proton boxes.
+if { command -v tasklist >/dev/null 2>&1 && tasklist //FI "IMAGENAME eq Supermarket Simulator.exe" 2>/dev/null | grep -qi "Supermarket"; } \
+   || ps -eo comm 2>/dev/null | grep -qiE 'Supermarket|wine-preloader'; then
   echo "[deploy] NOTE: a game/proton process appears to be running. RESTART the game to load commit $SHA."
 fi

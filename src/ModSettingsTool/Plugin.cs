@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using BepInEx;
 using BepInEx.Logging;
 using BepInEx.Unity.IL2CPP;
@@ -18,7 +19,7 @@ namespace ModSettingsTool
     {
         public const string PluginGuid = "com.leptoon.modsettingstool";
         public const string PluginName = "Mod Settings Tool";
-        public const string PluginVersion = "0.4.3";
+        public const string PluginVersion = "0.4.4";
 
         internal static ManualLogSource Logger = null!;
         internal static ModConfig Settings = null!;
@@ -49,6 +50,8 @@ namespace ModSettingsTool
         public override void Load()
         {
             Logger = base.Log;
+            string? build = typeof(Plugin).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            Logger.LogInfo($"[BuildTag] {build ?? PluginVersion}");
             Settings = new ModConfig(Config);
 
             if (!Settings.Enabled.Value)

@@ -2,6 +2,16 @@
 
 All notable changes to Mod Settings Tool. The newest release is at the top. Dates are year-month-day.
 
+## 0.4.4 (2026-12-30)
+
+### Fixed
+
+- Fixed a freeze that could happen while Mod Settings Tool was loading.
+- Fixed the "scroll down for more" line on the Mods tab keeping the old language after you changed the game's language.
+- Fixed missing text boxes on the Mods tab.
+- Fixed Settings closing without a question when you pressed Escape while typing a value.
+- Fixed an error on the Mods tab when you switched between mouse and gamepad.
+
 ## 0.4.3 (2026-07-31)
 
 ### Changed

@@ -16,6 +16,27 @@
 `Patches/PatchGate.cs` gates by scene name: `InMenu()` (main menu), `InStore()` (either store scene,
 singleplayer `Main Scene` or co-op `Multiplayer`), and `InCoop()` (co-op only, for the advisory).
 
+### Language selection
+
+Never read `LocalizationSettings.SelectedLocale` while plugins load. The getter can wait for the game's language to
+finish loading, and the launch then freezes. At startup the mod uses the language it cached last time, then the
+system language, then English. After that the host looks for the game's own choice, at most once a second in the
+three scenes above and only while the mod is enabled. An existing settings object alone does not show that the
+language is ready, so the check goes step by step:
+
+1. It reads the wrapper properties for the backing fields: the static `LocalizationSettings.s_Instance` and its
+   `m_SelectedLocaleAsync`.
+2. It keeps that same `AsyncOperationHandle<Locale>` and requires `IsValid()`, then `IsDone`, then
+   `Status == Succeeded` before it reads `Result.Identifier.Code`. An invalid handle can report done.
+3. Missing members, exceptions, unusable codes and pending or failed operations leave the current language and the
+   cached one alone. A usable result updates the cache through its own live config entry. A changed language
+   refreshes the menu list and the Mods tab, and staged edits are kept. BepInEx descriptions stay in the language
+   of the launch.
+
+The first `[Locale]` log line records the language at startup and its source. The second records the first ready
+game language and the milliseconds since the config was set up, even if the two are the same. These members are the
+same in game versions 1.7.4 and 1.7.3.
+
 ## B. Escape-menu Settings tab (PROVEN, ported from RDC Stock Manager)
 
 Reached WITHOUT `GameObject.Find` literals:
@@ -115,14 +136,20 @@ control, each persistent-listener-safe (`UI/UiListeners.cs`) and staged (written
 - **Dropdown** (`TMP_Dropdown` / the game's `CustomDropdown`) for `EnumDropdown` / `ChoiceDropdown`, options
   are applied AND re-applied on the next frame (`_pendingDropdowns` in `Tick`) plus `Hide()` + template
   deactivate, or the first open shows "Option 1" and gets stuck.
-- **`TMP_InputField`** for `TextInput` / `IntInput` / `FloatInput`, the settings tabs contain NO input
-  field, so one is cloned from any loaded `TMP_InputField` (`Resources.FindObjectsOfTypeAll`) to get a real
-  caret/selection. That source is non-deterministic, so `NormalizeClonedInput` forces a flat rectangle,
-  drops the placeholder, disables every other graphic (legacy `Text`/`Image` stepper "+/-" included) and
-  resets the kept text's transform scale (kills a mirrored duplicate). A colour-valued `TextInput` gets a
-  collapsible colour editor instead (a live swatch + R/G/B/A sliders + hex field, collapsed by default
-  behind the colour row); a plain `TextInput` shows a small swatch when its value parses as a colour
+- **`TMP_InputField`** for `TextInput` / `IntInput` / `FloatInput`, the hex field and the search box: the settings
+  tabs contain NO input field, so `MakeTextBox` builds one (a flat light background with an outline, a masked text
+  area, a copy of the label template as its text). Do not copy a loaded field. Which one Unity lists first depends
+  on the scene, and in the store it can be the tablet's `Cart Item/Unit Text`, whose background image ships
+  switched off (0.4.3 showed values without a box there). `TMP_InputField` makes its caret in `OnEnable`, and only
+  when its text component is set, so the box stays inactive until it is complete. A color-valued `TextInput` gets a
+  collapsible color editor instead (a live swatch + R/G/B/A sliders + hex field, collapsed by default behind the
+  color row); a plain `TextInput` shows a small swatch when its value parses as a color
   (`ColorUtility.TryParseHtmlString` + rgb/csv).
+- **Typed values, keys and colors** stand on a copy of a toggle row without its checkbox (`CloneControlRow`). In the
+  game the checkbox is an object of its own with `Toggle`, `GamepadUISelectable` and `UIFocusScroller`, and it has to
+  go as a whole. A `GamepadUISelectable` without its Toggle throws when it wakes up and each time
+  `ControllerInputManager.gamePadConnected` fires, and the exception ends that event for every listener after it
+  (0.4.3 removed only the Toggle).
 - **KeyBind**: a press-a-key keycap capture (reads `UnityEngine.Input`; no IMGUI), only for a real
   `UnityEngine.KeyCode` setting (incl. IL2CPP-wrapped variants). Esc cancels the capture without closing
   Settings; mouse buttons + Esc are excluded via `IsBindable`.
@@ -131,7 +158,10 @@ control, each persistent-listener-safe (`UI/UiListeners.cs`) and staged (written
   for advanced / non-browsable entries. Author-declared order by default, alphabetical optional.
 
 Every edit writes `ConfigBinding.Value` (the live `ConfigEntry.BoxedValue`), only on Save. The Escape-menu
-close path is guarded in `Patches/MenuPatches.cs` (`SettingsMenuManager.set_Enable`).
+close path is guarded in `Patches/MenuPatches.cs` (`SettingsMenuManager.set_Enable`). In a store Esc calls it while
+a field may still have the keyboard, and a field stages its edit only when it gives the keyboard up, so
+`ModsTab.OnSettingsClosing` ends the typing before it looks for unsaved edits. In the main menu the game's Settings
+ignore Esc, and a field there takes its old text back.
 
 ## E. Co-op (the `Multiplayer` store scene)
 
